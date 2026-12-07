@@ -3,7 +3,14 @@
 // input is a button ('b7') or one direction of a stick axis ('a0-', 'a0+').
 // Saved in this browser only, so each player keeps their own layout.
 
+import { shape, shapeTrigger, glyph } from './trontpad.js';
+
 const KEY = 'glamis-bindings-v1';
+
+// Stick shaping for driving: radial deadzone, same 8 % dead zone the axial code had.
+export const DRIVE_SHAPE = { inner: 0.08, outer: 1.0, curve: 1.0, sensitivity: 1.0 };
+// Right stick camera: radial, 15 % dead zone like before.
+export const LOOK_SHAPE = { inner: 0.15, outer: 0.95, curve: 1.0, sensitivity: 1.0 };
 
 export const ACTIONS = [
   { id: 'throttle', label: 'Throttle', group: 'Driving' },
@@ -87,13 +94,19 @@ export function actionForKey(b, code) {
   return null;
 }
 
-// how hard a controller input is pressed (0..1); triggers stay analog
+// how hard a controller input is pressed (0..1); triggers stay analog (shaped), sticks use a radial deadzone
 export function padValue(gp, code) {
   if (!code || !gp) return 0;
-  if (code[0] === 'b') { const btn = gp.buttons[+code.slice(1)]; return btn ? (btn.value || (btn.pressed ? 1 : 0)) : 0; }
+  if (code[0] === 'b') {
+    const i = +code.slice(1), btn = gp.buttons[i];
+    if (!btn) return 0;
+    if (i === 6 || i === 7) return Math.max(shapeTrigger(btn.value || 0), btn.pressed && !(btn.value > 0) ? 1 : 0);
+    return btn.value || (btn.pressed ? 1 : 0);
+  }
   const m = /^a(\d+)([+-])$/.exec(code); if (!m) return 0;
-  const v = (gp.axes[+m[1]] || 0) * (m[2] === '+' ? 1 : -1);
-  return v > 0.08 ? (v - 0.08) / 0.92 : 0;
+  const a = +m[1], base = a - (a % 2), shaped = shape(gp.axes[base] || 0, gp.axes[base + 1] || 0, DRIVE_SHAPE);
+  const v = shaped[a % 2] * (m[2] === '+' ? 1 : -1);
+  return v > 0 ? v : 0;
 }
 export const isAxis = (code) => !!code && code[0] === 'a';
 
@@ -124,10 +137,26 @@ export function keyName(code) {
 const PAD_NAMES = ['A / Cross', 'B / Circle', 'X / Square', 'Y / Triangle', 'LB / L1', 'RB / R1', 'LT / L2', 'RT / R2', 'Back / Share', 'Start / Options',
   'Left stick click', 'Right stick click', 'D-pad up', 'D-pad down', 'D-pad left', 'D-pad right', 'Home'];
 const AXIS_NAMES = [['Left stick left', 'Left stick right'], ['Left stick up', 'Left stick down'], ['Right stick left', 'Right stick right'], ['Right stick up', 'Right stick down']];
-export function padName(code) {
+// standard-layout button index to trontpad's Xbox position name
+const PAD_POS = ['A', 'B', 'X', 'Y', 'L1', 'R1', 'L2', 'R2', 'Back', 'Start', null, null, null, null, null, null, 'Home'];
+// family: the pad in hand ('DualSense', 'Xbox', ...) for its own button names; none gives both
+export function padName(code, family) {
   if (!code) return '-';
-  if (code[0] === 'b') return PAD_NAMES[+code.slice(1)] || 'Button ' + code.slice(1);
+  if (code[0] === 'b') {
+    const i = +code.slice(1);
+    if (family && PAD_POS[i]) return glyph(family, PAD_POS[i]);
+    return PAD_NAMES[i] || 'Button ' + code.slice(1);
+  }
   const m = /^a(\d+)([+-])$/.exec(code);
   if (!m) return code;
   return AXIS_NAMES[+m[1]]?.[m[2] === '+' ? 1 : 0] || `Axis ${m[1]} ${m[2]}`;
+}
+
+// short name for help lines: a stick axis is just the stick, D-pad directions are the D-pad
+export function padShort(code, family) {
+  if (!code) return null;
+  const m = /^a(\d+)[+-]$/.exec(code);
+  if (m) return +m[1] < 2 ? 'Left stick' : +m[1] < 4 ? 'Right stick' : padName(code, family);
+  if (/^b1[45]$/.test(code)) return 'D-pad';
+  return padName(code, family);
 }

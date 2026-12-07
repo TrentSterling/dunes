@@ -110,6 +110,13 @@ npm start
 ```
 
 Open **http://localhost:5189/**. WASD drives, C changes camera, M opens the menu.
+
+Controllers (DualSense, DualShock 4, Xbox, generic) work through `public/js/trontpad.js`:
+R2 / RT throttle and L2 / LT brake are analog, the left stick steers, the right stick looks,
+Options / Menu opens the menu, where the D-pad or stick moves a visible focus, Cross / A selects,
+Circle / B backs out and L1 / R1 (LB / RB) change tab. Hard landings rumble the pad where the
+browser supports it. Add `?pad` to the URL for the dev overlay (F9 hides it).
+`node tools/pad-unit.mjs` and `npm run pad:verify` (simulated DualSense, headless) test it.
 The normal game initially uses the bundled upstream vehicle. Verification loads
 the newly generated vehicle without replacing that baseline.
 

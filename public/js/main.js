@@ -21,7 +21,8 @@ import { CarLights } from './car-lights.js';
 import { DriverArms } from './driver-arms.js';
 import { DriverRider, loadRider, LAYER_RIDER } from './driver-rider.js';
 import { CockpitLive, LAYER_ARMS, LAYER_MIRROR } from './cockpit-live.js';
-import { RESERVED_KEYS, actionForKey, keyName, padValue, isAxis } from './controls.js';
+import { RESERVED_KEYS, actionForKey, keyName, padValue, isAxis, padShort, DRIVE_SHAPE, LOOK_SHAPE } from './controls.js';
+import { TrontPad } from './trontpad.js';
 import { makeNightSky, MOON_DIR } from './night-sky.js';
 import { PLACES, placeXZ } from './places.js';
 import { Radar, RADAR_RANGES } from './radar.js';
@@ -429,10 +430,13 @@ async function main() {
     ['lights', 'LED light bars and whip lights on / off'], ['teleport', 'Teleport to the next hill climb or bowl'], [['shiftDown', 'shiftUp'], 'Shift down / up (manual)'],
     ['wheelie', 'Wheelie control'], ['assist', 'Countersteer assist'], ['name', 'Set your name'], ['radar','Show or hide radar'], [['hud', 'help'], 'Hide HUD / this help']];
   function renderHelp() {
-    const k = (id) => binds[id].keys.filter(Boolean).map(keyName).join(' or ') || '-';
-    ui.helpRows=KEY_HELP.map(([ids,label])=>[Array.isArray(ids)?ids.map(k).join(' / '):k(ids),label]);
-    ui.muteKey=k('mute');
-    ui.shortcuts=[['throttle','THROTTLE'],['handbrake','HANDBRAKE'],['camera','CAMERA'],['name','NAME']].map(([id,label])=>`${k(id)}  ${label}`).join('     ');
+    // with a controller in hand the help shows its buttons (Cross / A), otherwise the keys
+    const kb = (id) => binds[id].keys.filter(Boolean).map(keyName).join(' or ') || '-';
+    const k = !pad.active ? kb : (id) => [...new Set(binds[id].pad.map(c => padShort(c, pad.family)).filter(Boolean))].join(' or ') || '-';
+    // rows with nothing bound on the pad drop out while a pad is in hand
+    ui.helpRows=KEY_HELP.map(([ids,label])=>[Array.isArray(ids)?[...new Set(ids.map(k))].filter(x=>x!=='-').join(' / ')||'-':k(ids),label]).filter(([key])=>!pad.active||key!=='-');
+    ui.muteKey=kb('mute');
+    ui.shortcuts=[['throttle','THROTTLE'],['handbrake','HANDBRAKE'],['camera','CAMERA'],['name','NAME']].filter(([id])=>!pad.active||k(id)!=='-').map(([id,label])=>`${k(id)}  ${label}`).join('     ');
   }
   addEventListener('keyup', (e) => keys.delete(e.code));
   // a key released while the window was in the background never sends keyup
@@ -445,7 +449,11 @@ async function main() {
   renderer.domElement.addEventListener('wheel', (e) => { if(menu.open)return;camDist = Math.max(0.5, Math.min(4, camDist * (1 + Math.sign(e.deltaY) * 0.1))); });
 
   let flipT = 0; const _upChk = new THREE.Vector3();
-  const padPrev = {}, padStart = {};
+  const padPrev = {};
+  // one TrontPad for the whole game: polled once a frame here, read by the menu too
+  const pad = new TrontPad({ move: DRIVE_SHAPE, look: LOOK_SHAPE });
+  if (new URLSearchParams(location.search).has('pad')) TrontPad.overlay(pad); // dev overlay, F9 hides
+  let padFamily = null, padGate = false, menuWasOpen = false;
   function readInput(dt) {
     const k = (id) => binds[id].keys.some(x => x && keys.has(x));
     let steerT = (k('right') ? 1 : 0) - (k('left') ? 1 : 0);
@@ -454,12 +462,18 @@ async function main() {
     let hb = k('handbrake');
     let analog = false;
     if (menu.open) { steerT = 0; thr = 0; brk = 0; hb = false; }
-    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-    for (const gp of pads) {
-      if (!gp) continue;
-      if (gp.buttons[9]?.pressed && !padStart[gp.index]) menu.toggle();
-      padStart[gp.index] = !!gp.buttons[9]?.pressed;
-      if (menu.open) continue;
+    pad.poll();
+    if ((pad.active ? pad.family : null) !== padFamily) { padFamily = pad.active ? pad.family : null; if (binds) renderHelp(); }
+    if (pad.pressed('Start') && !menu.editor) { menu.toggle(); if (menu.open) ui.focusId = 'resume'; }
+    // buttons still held from the menu (Cross on RESUME is also the handbrake) wait for a release
+    if (menuWasOpen && !menu.open) padGate = true;
+    menuWasOpen = menu.open;
+    const gp = pad.active ? TrontPad.pads().find(g => g.index === pad.index) : null;
+    if (gp && padGate) {
+      if (gp.buttons.some(b => b.pressed)) { const prevAll = padPrev[gp.index] || (padPrev[gp.index] = {}); for (const id of Object.keys(ACT)) prevAll[id] = true; }
+      else padGate = false;
+    }
+    if (gp && !menu.open && !padGate) {
       const pv = (id) => Math.max(padValue(gp, binds[id].pad[0]), padValue(gp, binds[id].pad[1]));
       const pAxis = (id) => binds[id].pad.some(c => isAxis(c) && padValue(gp, c) > 0);
       const sr = pv('right'), sl = pv('left');
@@ -477,9 +491,9 @@ async function main() {
         if (on && !prevAll[id]) ACT[id]();
         prevAll[id] = on;
       }
-      const rx = gp.axes[2] || 0, ry = gp.axes[3] || 0;
-      if (Math.abs(rx) > 0.15) orbitYaw -= rx * dt * 2.5; else if (!dragging) orbitYaw *= Math.pow(0.1, dt);
-      if (Math.abs(ry) > 0.15) orbitPitch = Math.max(-0.4, Math.min(1.2, orbitPitch + ry * dt * 1.5));
+      const [rx, ry] = pad.look;
+      if (rx) orbitYaw -= rx * dt * 2.5; else if (!dragging) orbitYaw *= Math.pow(0.1, dt);
+      if (ry) orbitPitch = Math.max(-0.4, Math.min(1.2, orbitPitch + ry * dt * 1.5));
     }
     if(menu.open){steerT=0;thr=0;brk=0;hb=false;}
     if (analog) input.steer = steerT;
@@ -795,6 +809,7 @@ async function main() {
   }
   netRemoteSetting = remoteSetting;
   const menu = new Menu(ui, settings, (key, v) => { applySetting(key, v); shareSetting(key, v); });
+  menu.pad = pad;
   menu.onToggle=()=>{keys.clear();dragging=false;};
   menu.onName=name=>{playerName=name;ui.playerName=name;try{localStorage.setItem('glamis-name',name);}catch{}net.setName(name);updatePlayerList();};
   if (pendingWorld) { for (const [k, v] of Object.entries(pendingWorld)) remoteSetting(k, v, null); pendingWorld = null; }
@@ -814,6 +829,7 @@ async function main() {
   const remoteTmp = { hub: new THREE.Vector3() };
   const _carsXZ = []; let expireT = 0; const _lightList = [];
 
+  const rumbleVel = new THREE.Vector3(), rumblePos = new THREE.Vector3(); let rumbleCd = 0;
   const dayLight = () => (settings.night ? 0 : Math.min(1, sun.intensity / SUN_I));
   function frame() {
     const nowT = performance.now();
@@ -878,6 +894,16 @@ async function main() {
       placeLabel(b.label, bc.pos, settings.labels && dCam < Math.min(450, 1.3 / scene.fog.density), `${b.name} · ${Math.round(dCam)} m`);
     }
     if (bots.length) resolveCarContacts([car, ...bots.map(b => b.car)], dt);
+    // controller rumble on hard landings, bottoming out and knocks (a sudden change of velocity)
+    {
+      const jump = car.pos.distanceToSquared(rumblePos) > 25; // reset or teleport, not an impact
+      const dv = jump ? 0 : car.vel.distanceTo(rumbleVel) / Math.max(dt, 1e-3);
+      rumbleVel.copy(car.vel); rumblePos.copy(car.pos); rumbleCd -= dt;
+      if (dv > 30 && rumbleCd <= 0 && pad.active && !menu.open) {
+        const s = Math.min(1, (dv - 30) / 90);
+        pad.rumble(0.25 + 0.75 * s, 80 + 140 * s, 0.2 + 0.5 * s); rumbleCd = 0.15;
+      }
+    }
     if (nearBot && botAudio.enabled) {
       const g = Math.max(0, 1 - nearD / 300) ** 2;
       botAudio.setVolume(g * 0.8);
@@ -1005,7 +1031,7 @@ async function main() {
   });
   // test hooks
   const warmup = { ready: false, cameras: 0, mirrors: 0 };
-  window.__game = { teleport, get car() { return car; }, get model() { return model; }, net, remotes, ui, tlog, ruts, templates, bots, menu, settings, setSetting, weather, radar, camera, renderer, scene, terrain, deform, particles, setSun, lightingStats, warmup, input, keys, sun, sky, hemi, sunDir, setCam: (m) => { camMode = m; }, setOrbit: (y, p, d) => { orbitYaw = y; orbitPitch = p; camDist = d; camInit = false; } };
+  window.__game = { pad, teleport, get car() { return car; }, get model() { return model; }, net, remotes, ui, tlog, ruts, templates, bots, menu, settings, setSetting, weather, radar, camera, renderer, scene, terrain, deform, particles, setSun, lightingStats, warmup, input, keys, sun, sky, hemi, sunDir, setCam: (m) => { camMode = m; }, setOrbit: (y, p, d) => { orbitYaw = y; orbitPitch = p; camDist = d; camInit = false; } };
   status('Preparing cameras and reflections...');
   await model.arms?.assetReady;
   model.root.position.copy(car.pos); model.root.quaternion.copy(car.quat);

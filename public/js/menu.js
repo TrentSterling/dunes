@@ -79,27 +79,71 @@ export class Menu {
     for(const gp of navigator.getGamepads?.()||[])if(gp)this.capture.rest[gp.index]=[...gp.axes];
   }
   finishBinding(code){const {id,kind,slot}=this.capture;const moved=assign(this.bindings,id,kind,slot,code);this.capture=null;
-    this.notice=code?`${kind==='keys'?keyName(code):padName(code)} assigned${moved?' (previous binding cleared)':''}`:'Binding cleared';this.onBindings?.();}
+    this.notice=code?`${kind==='keys'?keyName(code):padName(code,this.pad?.active?this.pad.family:null)} assigned${moved?' (previous binding cleared)':''}`:'Binding cleared';this.onBindings?.();}
+  // controller in the menu: stick or D-pad moves focus (scrolling to it), left/right adjusts sliders,
+  // A / Cross selects, B / Circle backs out, L1 / R1 change tab. this.pad is the game's TrontPad, polled once a frame.
   pollGamepads(){
+    const pad=this.pad;if(!pad)return;
     if(this.capture?.kind==='pad'){
       const code=padPressed([...(navigator.getGamepads?.()||[])],this.capture.rest);
       if(!code)this.capture.armed=true;else if(this.capture.armed)this.finishBinding(code);return;
     }
-    if(!this.open||this.editor)return;
-    for(const pad of navigator.getGamepads?.()||[]){if(!pad)continue;const prev=this.padPrev[pad.index]||{};
-      for(const button of [0,1,4,5,12,13]){const pressed=pad.buttons[button]?.pressed;
-        if(pressed&&!prev[button]){
-          if(button===1)this.toggle(false);
-          else if(button===4||button===5)this.showTab((this.tab+(button===5?1:-1)+this.tabs.length)%this.tabs.length);
-          else if(button===12||button===13){const hits=this.ui.hits,i=hits.findIndex(h=>h.id===this.ui.focusId);this.ui.focusId=hits[(i+(button===13?1:-1)+hits.length)%hits.length]?.id;}
-          else this.ui.hits.find(h=>h.id===this.ui.focusId)?.activate?.();
-        }prev[button]=pressed;
-      }this.padPrev[pad.index]=prev;
+    if(!this.open||!pad.active)return;
+    const hits=this.navHits||[],focused=hits.find(h=>h.id===this.ui.focusId);
+    const [sx,sy]=pad.menuStep;
+    if(pad.pressed('B')){
+      if(this.capture){this.capture=null;this.notice='Binding cancelled';}
+      else if(this.editor)this.cancelName();else this.toggle(false);
+      return;
     }
+    if(!focused&&(sx||sy||pad.pressed('A'))){this.ui.focusId=this.editor?'name-save':'resume';return;}
+    if(sy)this.moveFocus(sy);
+    if(sx){if(focused?.adjust)focused.adjust(sx);else this.moveFocus(sx,true);}
+    if(!this.editor){
+      if(pad.pressed('L1')||pad.pressed('R1')){this.showTab((this.tab+(pad.pressed('R1')?1:-1)+this.tabs.length)%this.tabs.length);this.ui.focusId=`tab-${this.tab}`;}
+    }else if(pad.pressed('Start'))this.saveName();
+    if(pad.pressed('A')&&focused){
+      const editing=this.editor;focused.activate?.();
+      // a name editor opened from the pad brings up the on-screen keyboard
+      if(!editing&&this.editor){this.editor.keyboard=true;this.ui.focusId='letter-Q';}
+    }
+  }
+  // spatial focus: up/down goes to the nearest control in the next row, left/right along the row;
+  // past the last visible row the list scrolls; anything else falls back to list order
+  moveFocus(dir,horizontal=false){
+    const hits=this.navHits||[];if(!hits.length)return;
+    const vp=this.viewport,content=h=>!this.editor&&vp&&h.x>=vp.x-1&&h.y>=vp.y-1&&h.y<=vp.y+vp.h+1;
+    const i=hits.findIndex(h=>h.id===this.ui.focusId),cur=hits[i];
+    let next=null;
+    if(cur){
+      const cx=cur.x+cur.w/2,cy=cur.y+cur.h/2;let best=Infinity;
+      for(const h of hits){
+        if(h===cur)continue;
+        const hx=h.x+h.w/2,hy=h.y+h.h/2,dx=(hx-cx)*dir,dy=(hy-cy)*dir;
+        const score=horizontal?(Math.abs(hy-cy)<Math.max(cur.h,h.h)/2&&dx>1?dx:Infinity):(dy>Math.min(cur.h,h.h)/2?dy*4+Math.abs(hx-cx):Infinity);
+        if(score<best){best=score;next=h;}
+      }
+      if(!horizontal&&content(cur)&&(!next||!content(next))){
+        // keep walking through scrolled content before leaving it
+        if(dir>0&&this.scroll<this.maxScroll){this.scrollBy(90);return;}
+        if(dir<0&&this.scroll>0){this.scrollBy(-90);return;}
+      }
+    }
+    if(!next)next=hits[(i+dir+hits.length)%hits.length];
+    this.ui.focusId=next.id;
+    if(content(next)){
+      // a row cut by the viewport edge scrolls fully into view
+      if(next.y+next.h>=vp.y+vp.h-2)this.scrollBy(next.y+next.h-(vp.y+vp.h)+60);
+      else if(next.y<=vp.y+1&&this.scroll>0)this.scrollBy(-60);
+    }
+  }
+  padHint(){
+    const p=this.pad;if(!p?.active)return null;
+    return `${p.glyph('A').toUpperCase()}  SELECT    /    ${p.glyph('B').toUpperCase()}  BACK    /    ${p.glyph('L1')} ${p.glyph('R1')}  TABS    /    D-PAD  MOVE`;
   }
   draw(width,height){
     const u=this.ui;this.pollGamepads();u.rect(0,0,width,height,rgba('#080e0a',.7));
-    if(this.editor){this.drawEditor(width,height);return;}
+    if(this.editor){this.drawEditor(width,height);this.navHits=u.hits.slice();return;}
     const compact=width<760,pw=Math.min(1080,width-24),ph=Math.min(750,height-24),px=(width-pw)/2,py=(height-ph)/2;
     u.rect(px,py,pw,ph,'#152019',9);u.rect(px,py,4,ph,C.orange);
     u.text('DUNES',px+24,py+16,42,C.paper);
@@ -125,7 +169,8 @@ export class Menu {
     u.clip=[0,0,width,height];
     if(this.maxScroll>0){const track=ch,thumb=Math.max(28,ch*ch/(ch+this.maxScroll));u.rect(px+pw-12,cy,3,track,'#35463a');u.rect(px+pw-12,cy+(track-thumb)*this.scroll/this.maxScroll,3,thumb,C.orange);}
     u.line(px+20,py+ph-51,px+pw-20,py+ph-51,1,'#35463a');
-    u.text(this.notice||'ESC  RESUME    /    TAB  FOCUS    /    ARROWS  ADJUST',px+24,py+ph-35,15,C.muted,{maxWidth:pw-48});
+    u.text(this.notice||this.padHint()||'ESC  RESUME    /    TAB  FOCUS    /    ARROWS  ADJUST',px+24,py+ph-35,15,C.muted,{maxWidth:pw-48});
+    this.navHits=u.hits.slice();
   }
   drawDriver(x,y,w){
     const u=this.ui;u.text('YOUR DRIVER',x,y,16,C.orange);y+=28;
@@ -173,7 +218,7 @@ export class Menu {
       u.text(a.label,x,y+5,19,C.paper);const bx=compact?x:x+150,by=compact?y+34:y,bw=(w-(compact?0:150)-21)/4;
       for(const [i,[kind,slot]] of [['keys',0],['keys',1],['pad',0],['pad',1]].entries()){
         const active=this.capture?.id===a.id&&this.capture.kind===kind&&this.capture.slot===slot,code=this.bindings[a.id][kind][slot];
-        const label=active?'PRESS...':kind==='keys'?keyName(code):padName(code);
+        const label=active?'PRESS...':kind==='keys'?keyName(code):padName(code,this.pad?.active?this.pad.family:null);
         u.button(`bind-${a.id}-${kind}-${slot}`,label,bx+i*(bw+7),by,bw,32,()=>this.startBinding(a.id,kind,slot),{selected:active,size:compact?13:15});
       }y+=compact?80:45;
     }
@@ -191,7 +236,8 @@ export class Menu {
     u.text(e.value,fx+12,fy+10,size,C.paper);
     if(Math.floor(performance.now()/500)%2===0){const caret=fx+12+u.measure(e.value.slice(0,e.caret),size);u.rect(caret,fy+12,2,34,C.paper);}
     u.hit('name-field',fx,fy,fw,58,{type:'button',activate:event=>{if(!event)return;let best=0,dist=Infinity;for(let i=0;i<=e.value.length;i++){const d=Math.abs(event.clientX-(fx+12+u.measure(e.value.slice(0,i),size)));if(d<dist){dist=d;best=i;}}e.caret=e.anchor=best;}});
-    u.text(e.error||`${e.value.length}/24  /  ENTER TO SAVE  /  ESC TO CANCEL`,fx,fy+69,14,e.error?'#ff9b86':C.muted,{maxWidth:fw});
+    const ph=this.pad?.active?`${this.pad.glyph('Start').toUpperCase()} TO SAVE  /  ${this.pad.glyph('B').toUpperCase()} TO CANCEL`:'ENTER TO SAVE  /  ESC TO CANCEL';
+    u.text(e.error||`${e.value.length}/24  /  ${ph}`,fx,fy+69,14,e.error?'#ff9b86':C.muted,{maxWidth:fw});
     const bw=(w-60)/3;
     u.button('name-cancel','CANCEL',x+24,y+221,bw,39,()=>this.cancelName(),{quiet:true,size:16});
     u.button('name-keyboard',w<400?'ABC':'KEYBOARD',x+30+bw,y+221,bw,39,()=>{e.keyboard=!e.keyboard;},{quiet:true,size:16});

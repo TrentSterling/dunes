@@ -25,7 +25,7 @@ export class GameUI extends GlyphSurface {
     const hover=this.pointer.x>=x&&this.pointer.y>=y&&this.pointer.x<=x+w&&this.pointer.y<=y+h;
     const focused=this.focusId===id;
     this.rect(x,y,w,h,selected?C.orange:hover?'#354339':quiet?rgba(C.panel,.4):'#27342c',5);
-    if(focused){this.rect(x,y,w,2,C.paper);this.rect(x,y+h-2,w,2,C.paper);}
+    if(focused){this.rect(x,y,w,2,C.paper);this.rect(x,y+h-2,w,2,C.paper);this.rect(x,y,2,h,C.paper);this.rect(x+w-2,y,2,h,C.paper);}
     this.text(label,x+w/2,y+(h-size)/2-2,size,selected?C.ink:C.paper,{align:'center',maxWidth:w-12});
     this.hit(id,x,y,w,h,{type:'button',activate});
   }
